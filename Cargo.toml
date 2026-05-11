@@ -1,0 +1,21 @@
+[package]
+name = "kor-block-ciphers"
+version = "0.1.0"
+edition = "2021"
+description = "AES + LEA + ARIA + SEED + HIGHT block ciphers — pure Rust, KCAVP-validated"
+license = "MIT"
+repository = "https://github.com/jimbo111/kor-block-ciphers"
+readme = "README.md"
+keywords = ["aes", "lea", "aria", "seed", "hight"]
+categories = ["cryptography", "no-std"]
+
+[lib]
+name = "kor_block_ciphers"
+path = "src/lib.rs"
+
+[dependencies]
+zeroize = { version = "1.8", features = ["derive"] }
+
+[dev-dependencies]
+# ARIA cross-validation against RustCrypto's `aria` crate — tests only, not runtime.
+aria = "0.2"
