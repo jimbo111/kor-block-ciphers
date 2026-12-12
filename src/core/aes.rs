@@ -892,6 +892,18 @@ fn validate_tag_bits(tag_bits: usize) -> Result<(), &'static str> {
     }
 }
 
+/// SP 800-38D §5.2.1.1 input limits: len(P) ≤ 2^39 − 256 bits, len(A) ≤ 2^64 − 1 bits.
+/// Past the plaintext limit the 32-bit GCTR counter wraps onto J0 and the
+/// keystream (including the tag mask E_K(J0)) repeats.
+const GCM_MAX_TEXT_BYTES: u64 = (1 << 36) - 32;
+const GCM_MAX_AAD_BYTES: u64 = (1 << 61) - 1;
+
+fn gcm_lengths_ok(text_len: u64, aad_len: u64) -> bool {
+    text_len <= GCM_MAX_TEXT_BYTES && aad_len <= GCM_MAX_AAD_BYTES
+}
+
+const GCM_LEN_ERR: &str = "AES-GCM: input exceeds the SP 800-38D length limit";
+
 /// J0 도출 (SP 800-38D §7.1 step 2).
 ///   - len(IV) = 96 bit → 지름길: J0 = IV || 0x00000001
 ///   - 그 외 → J0 = GHASH(H, IV || 0^(s+64) || [len(IV)]_64)
@@ -931,6 +943,9 @@ pub(crate) fn aes_gcm_encrypt_var<F: Fn(&[u8; 16]) -> [u8; 16]>(
     encrypt_block: F,
 ) -> Result<(Vec<u8>, Vec<u8>), &'static str> {
     validate_tag_bits(tag_bits)?;
+    if !gcm_lengths_ok(plaintext.len() as u64, aad.len() as u64) {
+        return Err(GCM_LEN_ERR);
+    }
 
     let zero = [0u8; 16];
     let mut h = encrypt_block(&zero);
@@ -989,6 +1004,9 @@ pub(crate) fn aes_gcm_decrypt_var<F: Fn(&[u8; 16]) -> [u8; 16]>(
         .checked_mul(8)
         .ok_or("AES-GCM: 태그 길이 오버플로우")?;
     validate_tag_bits(tag_bits)?;
+    if !gcm_lengths_ok(ciphertext.len() as u64, aad.len() as u64) {
+        return Err(GCM_LEN_ERR);
+    }
 
     let zero = [0u8; 16];
     let mut h = encrypt_block(&zero);
@@ -3210,5 +3228,20 @@ mod tests {
         assert!(lea.cfb1_encrypt(&[0u8; 1], usize::MAX, &iv).is_err());
         let seed = crate::core::seed::SeedKey128::new(&[0u8; 16]);
         assert!(seed.cfb1_encrypt(&[0u8; 1], usize::MAX, &iv).is_err());
+    }
+
+
+    #[test]
+    fn gcm_length_limits_match_sp800_38d() {
+        // len(P) <= 2^39 - 256 bits = 2^36 - 32 bytes: beyond that inc_32
+        // wraps back onto J0 and reuses the tag mask.
+        let max_pt = (1u64 << 36) - 32;
+        assert!(gcm_lengths_ok(0, 0));
+        assert!(gcm_lengths_ok(max_pt, 0));
+        assert!(!gcm_lengths_ok(max_pt + 1, 0));
+        assert!(!gcm_lengths_ok(u64::MAX, 0));
+        // len(A) <= 2^64 - 1 bits.
+        assert!(gcm_lengths_ok(0, (1u64 << 61) - 1));
+        assert!(!gcm_lengths_ok(0, 1u64 << 61));
     }
 }
