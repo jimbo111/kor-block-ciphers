@@ -251,13 +251,15 @@ enum Backend {
     Sw,
     #[cfg(target_arch = "x86_64")]
     AesNi,
-    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    #[cfg(target_arch = "aarch64")]
     ArmAes,
 }
 
-/// x86_64는 런타임 CPUID(`is_x86_feature_detected!`), aarch64는 컴파일타임 cfg로 감지.
-/// macOS에서 `is_aarch64_feature_detected!`가 stable 전이라 후자를 사용.
-#[allow(unreachable_code)]
+/// Runtime CPU detection on both architectures (`is_x86_feature_detected!`,
+/// `is_aarch64_feature_detected!`). A compile-time `target_feature = "aes"`
+/// gate is not enough on aarch64: aarch64-unknown-linux-gnu and
+/// aarch64-linux-android do not enable `+aes` by default, so such builds
+/// would always fall back to the table-based software path.
 fn select_backend() -> Backend {
     #[cfg(target_arch = "x86_64")]
     {
@@ -265,9 +267,11 @@ fn select_backend() -> Backend {
             return Backend::AesNi;
         }
     }
-    #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+    #[cfg(target_arch = "aarch64")]
     {
-        return Backend::ArmAes;
+        if std::arch::is_aarch64_feature_detected!("aes") {
+            return Backend::ArmAes;
+        }
     }
     Backend::Sw
 }
@@ -334,7 +338,8 @@ unsafe fn decrypt_aesni(dec_keys: &[[u8; 16]], block: &[u8; 16]) -> [u8; 16] {
 
 // ----- aarch64 ARMv8 AES 확장 -----
 
-#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,aes")]
 unsafe fn encrypt_arm(round_keys: &[[u8; 16]], block: &[u8; 16]) -> [u8; 16] {
     use core::arch::aarch64::*;
     let nr = round_keys.len() - 1;
@@ -358,7 +363,8 @@ unsafe fn encrypt_arm(round_keys: &[[u8; 16]], block: &[u8; 16]) -> [u8; 16] {
     out
 }
 
-#[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "neon,aes")]
 unsafe fn decrypt_arm(dec_keys: &[[u8; 16]], block: &[u8; 16]) -> [u8; 16] {
     use core::arch::aarch64::*;
     let nr = dec_keys.len() - 1;
@@ -1100,7 +1106,7 @@ impl AesKey128 {
             Backend::Sw => encrypt_impl(&self.round_keys, block),
             #[cfg(target_arch = "x86_64")]
             Backend::AesNi => unsafe { encrypt_aesni(&self.round_keys, block) },
-            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            #[cfg(target_arch = "aarch64")]
             Backend::ArmAes => unsafe { encrypt_arm(&self.round_keys, block) },
         }
     }
@@ -1110,7 +1116,7 @@ impl AesKey128 {
             Backend::Sw => decrypt_impl(&self.round_keys, block),
             #[cfg(target_arch = "x86_64")]
             Backend::AesNi => unsafe { decrypt_aesni(&self.dec_keys, block) },
-            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            #[cfg(target_arch = "aarch64")]
             Backend::ArmAes => unsafe { decrypt_arm(&self.dec_keys, block) },
         }
     }
@@ -1261,7 +1267,7 @@ impl AesKey192 {
             Backend::Sw => encrypt_impl(&self.round_keys, block),
             #[cfg(target_arch = "x86_64")]
             Backend::AesNi => unsafe { encrypt_aesni(&self.round_keys, block) },
-            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            #[cfg(target_arch = "aarch64")]
             Backend::ArmAes => unsafe { encrypt_arm(&self.round_keys, block) },
         }
     }
@@ -1271,7 +1277,7 @@ impl AesKey192 {
             Backend::Sw => decrypt_impl(&self.round_keys, block),
             #[cfg(target_arch = "x86_64")]
             Backend::AesNi => unsafe { decrypt_aesni(&self.dec_keys, block) },
-            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            #[cfg(target_arch = "aarch64")]
             Backend::ArmAes => unsafe { decrypt_arm(&self.dec_keys, block) },
         }
     }
@@ -1403,7 +1409,7 @@ impl AesKey256 {
             Backend::Sw => encrypt_impl(&self.round_keys, block),
             #[cfg(target_arch = "x86_64")]
             Backend::AesNi => unsafe { encrypt_aesni(&self.round_keys, block) },
-            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            #[cfg(target_arch = "aarch64")]
             Backend::ArmAes => unsafe { encrypt_arm(&self.round_keys, block) },
         }
     }
@@ -1413,7 +1419,7 @@ impl AesKey256 {
             Backend::Sw => decrypt_impl(&self.round_keys, block),
             #[cfg(target_arch = "x86_64")]
             Backend::AesNi => unsafe { decrypt_aesni(&self.dec_keys, block) },
-            #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
+            #[cfg(target_arch = "aarch64")]
             Backend::ArmAes => unsafe { decrypt_arm(&self.dec_keys, block) },
         }
     }
@@ -1664,12 +1670,13 @@ mod tests {
     fn backend_exposed_via_is_hardware_accelerated() {
         // 컴파일 타겟에 맞는 backend가 선택되는지 런타임 확인
         let aes = AesKey128::new(&C1_KEY);
-        #[cfg(all(target_arch = "aarch64", target_feature = "aes"))]
-        assert!(aes.is_hardware_accelerated(), "aarch64+aes에서는 HW 활성");
-        #[cfg(not(any(
-            all(target_arch = "aarch64", target_feature = "aes"),
-            target_arch = "x86_64"
-        )))]
+        #[cfg(target_arch = "aarch64")]
+        assert_eq!(
+            aes.is_hardware_accelerated(),
+            std::arch::is_aarch64_feature_detected!("aes"),
+            "aarch64: HW 경로는 런타임 CPU 감지 결과를 따름"
+        );
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
         assert!(!aes.is_hardware_accelerated(), "지원 플랫폼 아닌 경우 SW");
         // x86_64는 런타임 CPUID 결과에 따라 다름 — 어느 쪽이든 허용
         let _ = aes.is_hardware_accelerated();
@@ -3286,5 +3293,22 @@ mod tests {
             assert!(!ct_eq_tag(&a, &b));
         }
         assert!(!ct_eq_tag(&a, &a[..12]));
+    }
+
+
+    #[test]
+    fn hw_backend_is_selected_whenever_the_cpu_has_aes() {
+        // Must hold even when the crate is compiled without `+aes`
+        // (the default for aarch64-unknown-linux-gnu / aarch64-linux-android).
+        #[cfg(target_arch = "aarch64")]
+        let cpu_has_aes = std::arch::is_aarch64_feature_detected!("aes");
+        #[cfg(target_arch = "x86_64")]
+        let cpu_has_aes = std::is_x86_feature_detected!("aes");
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let cpu_has_aes = false;
+
+        assert_eq!(AesKey128::new(&[0u8; 16]).is_hardware_accelerated(), cpu_has_aes);
+        assert_eq!(AesKey192::new(&[0u8; 24]).is_hardware_accelerated(), cpu_has_aes);
+        assert_eq!(AesKey256::new(&[0u8; 32]).is_hardware_accelerated(), cpu_has_aes);
     }
 }
