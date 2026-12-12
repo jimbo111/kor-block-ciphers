@@ -717,10 +717,13 @@ fn pkcs7_unpad_constant_time(data: &[u8]) -> Result<usize, &'static str> {
         diff |= mask & (data[pos] ^ last);
     }
 
-    let diff_zero = (diff == 0) as u8;
-    let valid = range_ok & diff_zero;
+    // Fold the range check into the mismatch accumulator behind an
+    // optimisation barrier. Without it the release build split this into an
+    // early exit on the (secret) pad byte's range plus a second exit on the
+    // byte mismatch.
+    let bad = core::hint::black_box(diff | (range_ok ^ 1));
 
-    if valid == 1 {
+    if bad == 0 {
         Ok(n - last as usize)
     } else {
         Err("AES-CBC: 패딩 검증 실패")
@@ -881,7 +884,7 @@ fn ct_eq_tag(a: &[u8], b: &[u8]) -> bool {
     for i in 0..a.len() {
         diff |= a[i] ^ b[i];
     }
-    diff == 0
+    core::hint::black_box(diff) == 0
 }
 
 /// SP 800-38D §5.2.1.2: 허용 태그 비트 길이 = {32, 64, 96, 104, 112, 120, 128}.
@@ -3243,5 +3246,45 @@ mod tests {
         // len(A) <= 2^64 - 1 bits.
         assert!(gcm_lengths_ok(0, (1u64 << 61) - 1));
         assert!(!gcm_lengths_ok(0, 1u64 << 61));
+    }
+
+
+    #[test]
+    fn pkcs7_unpad_accepts_and_rejects_exhaustively() {
+        // Pins the verdict of the branch-folded checker for every last-byte
+        // value and every single-byte corruption inside the padding.
+        for last in 0u16..=255 {
+            let last = last as u8;
+            let mut blk = [0x77u8; 32];
+            let pad = last as usize;
+            if (1..=16).contains(&pad) {
+                for b in blk[32 - pad..].iter_mut() { *b = last; }
+                assert_eq!(pkcs7_unpad_constant_time(&blk), Ok(32 - pad));
+                for pos in (32 - pad)..31 {
+                    let mut bad = blk;
+                    bad[pos] ^= 0x01;
+                    assert!(pkcs7_unpad_constant_time(&bad).is_err());
+                }
+            } else {
+                blk[31] = last;
+                assert!(pkcs7_unpad_constant_time(&blk).is_err());
+                // Out-of-range pad byte repeated through the whole block is still rejected.
+                assert!(pkcs7_unpad_constant_time(&[last; 16]).is_err());
+            }
+        }
+        assert!(pkcs7_unpad_constant_time(&[]).is_err());
+        assert!(pkcs7_unpad_constant_time(&[1u8; 15]).is_err());
+    }
+
+    #[test]
+    fn ct_eq_tag_compares_whole_slices() {
+        let a = [0x5Au8; 16];
+        assert!(ct_eq_tag(&a, &a));
+        for i in 0..16 {
+            let mut b = a;
+            b[i] ^= 0x80;
+            assert!(!ct_eq_tag(&a, &b));
+        }
+        assert!(!ct_eq_tag(&a, &a[..12]));
     }
 }
