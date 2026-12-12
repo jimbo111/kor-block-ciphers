@@ -543,7 +543,7 @@ pub(crate) fn aes_cfb1_crypt<F: Fn(&[u8; 16]) -> [u8; 16]>(
     is_encrypt: bool,
     encrypt_block: F,
 ) -> Result<Vec<u8>, &'static str> {
-    let needed_bytes = (bit_count + 7) / 8;
+    let needed_bytes = bit_count.div_ceil(8); // no overflow for huge bit_count
     if input_bits.len() < needed_bytes {
         return Err("AES-CFB1: input_bits 길이가 bit_count에 비해 짧음");
     }
@@ -3189,5 +3189,26 @@ mod tests {
         let ct_hw = hw.cfb1_encrypt(&pt, 32, &SP38A_F2_IV).unwrap();
         let ct_sw = sw.cfb1_encrypt(&pt, 32, &SP38A_F2_IV).unwrap();
         assert_eq!(ct_hw, ct_sw);
+    }
+
+    // --- 2026-12 review regressions ---
+
+    #[test]
+    fn cfb1_huge_bit_count_returns_err_not_panic() {
+        // (bit_count + 7) used to overflow: debug panic, release wrap to 0
+        // followed by an out-of-bounds index.
+        let iv = [0u8; 16];
+        let aes = AesKey128::new(&[0u8; 16]);
+        for bits in [usize::MAX, usize::MAX - 6, usize::MAX - 7] {
+            assert!(aes.cfb1_encrypt(&[0u8; 1], bits, &iv).is_err());
+            assert!(aes.cfb1_decrypt(&[], bits, &iv).is_err());
+        }
+        // Shared helper: ARIA / LEA / SEED go through the same path.
+        let aria = crate::core::aria::AriaKey128::new(&[0u8; 16]);
+        assert!(aria.cfb1_encrypt(&[0u8; 1], usize::MAX, &iv).is_err());
+        let lea = crate::core::lea::LeaKey128::new(&[0u8; 16]);
+        assert!(lea.cfb1_encrypt(&[0u8; 1], usize::MAX, &iv).is_err());
+        let seed = crate::core::seed::SeedKey128::new(&[0u8; 16]);
+        assert!(seed.cfb1_encrypt(&[0u8; 1], usize::MAX, &iv).is_err());
     }
 }
