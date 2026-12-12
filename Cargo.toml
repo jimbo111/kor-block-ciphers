@@ -7,7 +7,7 @@ license = "MIT"
 repository = "https://github.com/jimbo111/kor-block-ciphers"
 readme = "README.md"
 keywords = ["aes", "lea", "aria", "seed", "hight"]
-categories = ["cryptography", "no-std"]
+categories = ["cryptography"]
 
 [lib]
 name = "kor_block_ciphers"

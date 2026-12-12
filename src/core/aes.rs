@@ -5,10 +5,11 @@
 //!          aarch64 ARMv8 AES 확장 (`vaeseq_u8` 계열). `new()`에서 CPU 기능을 감지해
 //!          HW 지원 시 HW 경로를 선택, 아니면 SW 폴백.
 //!
-//! HW 경로는 S-box 캐시 타이밍 취약성이 없으며(데이터 의존 메모리 접근 부재),
-//! KCMVP의 상수시간 요구를 자연스럽게 만족.
-//! SW 경로는 S-box 테이블 조회가 있어 이론적 캐시 타이밍 공격에 취약 — 동일 호스트
-//! adversary 모델에서만 문제이며, HW 경로가 기본값이므로 프로덕션에서는 무시 가능.
+//! Side channels: the HW round function (AES-NI / ARMv8 AES) has no secret-dependent
+//! memory access. Key expansion (`key_expand`, shared by every backend) and the whole
+//! SW path use S-box tables indexed by secret bytes, so they are open to cache-timing
+//! attacks from an attacker who shares the CPU. The SW path is selected automatically
+//! on CPUs without AES instructions.
 //!
 //! xtime은 분기 없이 상수시간 처리. GF(2^8) 곱셈 = 0x11b modulus.
 
