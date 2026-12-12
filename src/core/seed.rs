@@ -151,7 +151,9 @@ impl SeedKey128 {
             }
         }
         k.zeroize();
-        SeedKey128 { rk }
+        let key = SeedKey128 { rk };
+        rk.zeroize(); // the struct holds its own copy
+        key
     }
 
     pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {

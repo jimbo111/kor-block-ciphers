@@ -1092,8 +1092,12 @@ impl AesKey128 {
             round_keys[r].copy_from_slice(&w[r * 16..(r + 1) * 16]);
         }
         w.zeroize();
-        let dec_keys = compute_dec_keys(&round_keys);
-        Self { round_keys, dec_keys, backend }
+        let mut dec_keys = compute_dec_keys(&round_keys);
+        let key = Self { round_keys, dec_keys, backend };
+        // The struct holds its own copies: wipe the schedule locals.
+        round_keys.zeroize();
+        dec_keys.zeroize();
+        key
     }
 
     /// 현재 키가 하드웨어 가속 경로를 사용하는지 여부.
@@ -1254,8 +1258,12 @@ impl AesKey192 {
             round_keys[r].copy_from_slice(&w[r * 16..(r + 1) * 16]);
         }
         w.zeroize();
-        let dec_keys = compute_dec_keys(&round_keys);
-        Self { round_keys, dec_keys, backend }
+        let mut dec_keys = compute_dec_keys(&round_keys);
+        let key = Self { round_keys, dec_keys, backend };
+        // The struct holds its own copies: wipe the schedule locals.
+        round_keys.zeroize();
+        dec_keys.zeroize();
+        key
     }
 
     pub fn is_hardware_accelerated(&self) -> bool {
@@ -1396,8 +1404,12 @@ impl AesKey256 {
             round_keys[r].copy_from_slice(&w[r * 16..(r + 1) * 16]);
         }
         w.zeroize();
-        let dec_keys = compute_dec_keys(&round_keys);
-        Self { round_keys, dec_keys, backend }
+        let mut dec_keys = compute_dec_keys(&round_keys);
+        let key = Self { round_keys, dec_keys, backend };
+        // The struct holds its own copies: wipe the schedule locals.
+        round_keys.zeroize();
+        dec_keys.zeroize();
+        key
     }
 
     pub fn is_hardware_accelerated(&self) -> bool {

@@ -101,7 +101,9 @@ impl LeaKey128 {
             rk[i] = [t[0], t[1], t[2], t[1], t[3], t[1]];
         }
         t.zeroize();
-        LeaKey128 { rk }
+        let key = LeaKey128 { rk };
+        rk.zeroize(); // the struct holds its own copy
+        key
     }
 
     pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
@@ -150,7 +152,9 @@ impl LeaKey192 {
             rk[i] = [t[0], t[1], t[2], t[3], t[4], t[5]];
         }
         t.zeroize();
-        LeaKey192 { rk }
+        let key = LeaKey192 { rk };
+        rk.zeroize(); // the struct holds its own copy
+        key
     }
 
     pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {
@@ -207,7 +211,9 @@ impl LeaKey256 {
             rk[i] = [t[i0], t[i1], t[i2], t[i3], t[i4], t[i5]];
         }
         t.zeroize();
-        LeaKey256 { rk }
+        let key = LeaKey256 { rk };
+        rk.zeroize(); // the struct holds its own copy
+        key
     }
 
     pub fn encrypt_block(&self, block: &[u8; 16]) -> [u8; 16] {

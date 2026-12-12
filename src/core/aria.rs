@@ -275,8 +275,8 @@ fn round_keys_full(
     ck2: &[u8; 16],
     ck3: &[u8; 16],
 ) -> [[u8; 16]; 17] {
-    let (w0, w1, w2, w3) = derive_w(kl, kr, ck1, ck2, ck3);
-    [
+    let (mut w0, mut w1, mut w2, mut w3) = derive_w(kl, kr, ck1, ck2, ck3);
+    let rks = [
         // 그룹 1 — ROR 19
         xor16(&w0, &rot_right_128(&w1, 19)),  // ek1
         xor16(&w1, &rot_right_128(&w2, 19)),  // ek2
@@ -299,15 +299,21 @@ fn round_keys_full(
         xor16(&rot_left_128(&w0, 31), &w3),   // ek16
         // 그룹 5 — ROL 19
         xor16(&w0, &rot_left_128(&w1, 19)),   // ek17
-    ]
+    ];
+    // W0 is KL (the master key) and W1..W3 determine every round key.
+    w0.zeroize();
+    w1.zeroize();
+    w2.zeroize();
+    w3.zeroize();
+    rks
 }
 
 pub(crate) fn aria128_round_keys(mk: &[u8; 16]) -> [[u8; 16]; 13] {
-    let kl = *mk;
     let kr = [0u8; 16];
-    let full = round_keys_full(&kl, &kr, &C1, &C2, &C3);
+    let mut full = round_keys_full(mk, &kr, &C1, &C2, &C3);
     let mut out = [[0u8; 16]; 13];
     out[..13].copy_from_slice(&full[..13]);
+    full.zeroize();
     out
 }
 
@@ -317,9 +323,12 @@ pub(crate) fn aria192_round_keys(mk: &[u8; 24]) -> [[u8; 16]; 15] {
     let mut kr = [0u8; 16];
     kr[0..8].copy_from_slice(&mk[16..24]);
     // 나머지 8바이트는 0으로 패딩
-    let full = round_keys_full(&kl, &kr, &C2, &C3, &C1);
+    let mut full = round_keys_full(&kl, &kr, &C2, &C3, &C1);
     let mut out = [[0u8; 16]; 15];
     out[..15].copy_from_slice(&full[..15]);
+    full.zeroize();
+    kl.zeroize();
+    kr.zeroize();
     out
 }
 
@@ -328,7 +337,10 @@ pub(crate) fn aria256_round_keys(mk: &[u8; 32]) -> [[u8; 16]; 17] {
     kl.copy_from_slice(&mk[0..16]);
     let mut kr = [0u8; 16];
     kr.copy_from_slice(&mk[16..32]);
-    round_keys_full(&kl, &kr, &C3, &C1, &C2)
+    let out = round_keys_full(&kl, &kr, &C3, &C1, &C2);
+    kl.zeroize();
+    kr.zeroize();
+    out
 }
 
 // =============================================================================
