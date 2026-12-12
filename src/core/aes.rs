@@ -409,7 +409,9 @@ pub(crate) fn ecb_process<F: Fn(&[u8; 16]) -> [u8; 16]>(data: &[u8], op: F) -> R
     let mut block = [0u8; 16];
     for chunk in data.chunks_exact(16) {
         block.copy_from_slice(chunk);
-        out.extend_from_slice(&op(&block));
+        let mut o = op(&block);
+        out.extend_from_slice(&o);
+        o.zeroize(); // plaintext on decrypt
     }
     block.zeroize();
     Ok(out)
@@ -511,10 +513,11 @@ pub(crate) fn aes_cfb_segment_crypt<F: Fn(&[u8; 16]) -> [u8; 16]>(
     let mut seg = [0u8; 16]; // 작업 버퍼 (front segment_bytes만 의미 있음)
 
     for chunk in data.chunks_exact(segment_bytes) {
-        let o = encrypt_block(&state);
+        let mut o = encrypt_block(&state);
         for i in 0..segment_bytes {
             seg[i] = chunk[i] ^ o[i];
         }
+        o.zeroize(); // keystream
         // 시프트 + 피드백:
         //   state ← LSB_{b-s}(state) || feedback
         //   encrypt: feedback = ciphertext(seg), decrypt: feedback = input(chunk)
@@ -557,9 +560,10 @@ pub(crate) fn aes_cfb1_crypt<F: Fn(&[u8; 16]) -> [u8; 16]>(
     let mut state = *iv;
 
     for j in 0..bit_count {
-        let o = encrypt_block(&state);
+        let mut o = encrypt_block(&state);
         let input_bit = (input_bits[j / 8] >> (7 - j % 8)) & 1;
         let o_msb = (o[0] >> 7) & 1;
+        o.zeroize(); // keystream
         let output_bit = input_bit ^ o_msb;
         // packed 출력에 비트 기입 (MSB-first)
         out_bits[j / 8] |= output_bit << (7 - j % 8);
@@ -669,10 +673,11 @@ pub(crate) fn aes_cbc_decrypt_nopad<F: Fn(&[u8; 16]) -> [u8; 16]>(
     let mut pt_block = [0u8; 16];
     for chunk in data.chunks_exact(16) {
         ct_block.copy_from_slice(chunk);
-        let dec = decrypt_block(&ct_block);
+        let mut dec = decrypt_block(&ct_block);
         for i in 0..16 {
             pt_block[i] = dec[i] ^ prev[i];
         }
+        dec.zeroize();
         out.extend_from_slice(&pt_block);
         prev = ct_block; // 다음 블록의 XOR 입력 = 이번 블록의 암호문
     }
@@ -741,9 +746,11 @@ pub(crate) fn aes_cbc_encrypt_pkcs7<F: Fn(&[u8; 16]) -> [u8; 16]>(
     iv: &[u8; 16],
     encrypt_block: F,
 ) -> Vec<u8> {
-    let padded = pkcs7_pad(data);
+    let mut padded = pkcs7_pad(data);
     // pkcs7_pad은 항상 16배수 출력 → nopad는 항상 Ok.
-    aes_cbc_encrypt_nopad(&padded, iv, encrypt_block).expect("패딩된 입력은 16배수")
+    let out = aes_cbc_encrypt_nopad(&padded, iv, encrypt_block).expect("패딩된 입력은 16배수");
+    padded.zeroize(); // heap copy of the plaintext
+    out
 }
 
 pub(crate) fn aes_cbc_decrypt_pkcs7<F: Fn(&[u8; 16]) -> [u8; 16]>(
@@ -752,7 +759,13 @@ pub(crate) fn aes_cbc_decrypt_pkcs7<F: Fn(&[u8; 16]) -> [u8; 16]>(
     decrypt_block: F,
 ) -> Result<Vec<u8>, &'static str> {
     let mut padded = aes_cbc_decrypt_nopad(data, iv, decrypt_block)?;
-    let unpadded_len = pkcs7_unpad_constant_time(&padded)?;
+    let unpadded_len = match pkcs7_unpad_constant_time(&padded) {
+        Ok(len) => len,
+        Err(e) => {
+            padded.zeroize(); // decrypted data must not outlive a rejected message
+            return Err(e);
+        }
+    };
     // truncate는 일정 시간이 아니나 unpadded_len은 이 시점에 결과로 노출되는 정보 (응답 크기로 외부에서도 관측 가능).
     padded.truncate(unpadded_len);
     Ok(padded)
@@ -959,7 +972,13 @@ pub(crate) fn aes_gcm_encrypt_var<F: Fn(&[u8; 16]) -> [u8; 16]>(
     let zero = [0u8; 16];
     let mut h = encrypt_block(&zero);
 
-    let mut j0 = compute_j0(&h, iv)?;
+    let mut j0 = match compute_j0(&h, iv) {
+        Ok(j0) => j0,
+        Err(e) => {
+            h.zeroize();
+            return Err(e);
+        }
+    };
 
     // GCTR 시작 카운터 = inc_32(J0)
     let mut counter0 = j0;
@@ -969,15 +988,18 @@ pub(crate) fn aes_gcm_encrypt_var<F: Fn(&[u8; 16]) -> [u8; 16]>(
 
     // GHASH(H, AAD || pad || CT || pad || len_block)
     let mut gh_input = build_ghash_input(aad, &ciphertext);
-    let s = ghash(&h, &gh_input);
+    let mut s = ghash(&h, &gh_input);
     gh_input.zeroize();
 
     // Tag_full = S XOR E_K(J0) — 128-bit 생성 후 선행 tag_bits/8 바이트만 외부 노출
-    let ek_j0 = encrypt_block(&j0);
+    let mut ek_j0 = encrypt_block(&j0);
     let mut tag_full = [0u8; 16];
     for i in 0..16 {
         tag_full[i] = s[i] ^ ek_j0[i];
     }
+    // GHASH output and the tag mask are authentication secrets.
+    s.zeroize();
+    ek_j0.zeroize();
     let tag_bytes = tag_bits / 8;
     let tag = tag_full[..tag_bytes].to_vec();
     tag_full.zeroize();
@@ -1020,18 +1042,26 @@ pub(crate) fn aes_gcm_decrypt_var<F: Fn(&[u8; 16]) -> [u8; 16]>(
     let zero = [0u8; 16];
     let mut h = encrypt_block(&zero);
 
-    let mut j0 = compute_j0(&h, iv)?;
+    let mut j0 = match compute_j0(&h, iv) {
+        Ok(j0) => j0,
+        Err(e) => {
+            h.zeroize();
+            return Err(e);
+        }
+    };
 
     // 태그 먼저 검증 — 인증 실패 시 GCTR 작업 자체를 안 함
     let mut gh_input = build_ghash_input(aad, ciphertext);
-    let s = ghash(&h, &gh_input);
+    let mut s = ghash(&h, &gh_input);
     gh_input.zeroize();
 
-    let ek_j0 = encrypt_block(&j0);
+    let mut ek_j0 = encrypt_block(&j0);
     let mut expected_full = [0u8; 16];
     for i in 0..16 {
         expected_full[i] = s[i] ^ ek_j0[i];
     }
+    s.zeroize();
+    ek_j0.zeroize();
     let tag_bytes = tag.len();
     let valid = ct_eq_tag(&expected_full[..tag_bytes], tag);
     expected_full.zeroize();
