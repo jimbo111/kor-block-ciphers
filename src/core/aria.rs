@@ -343,16 +343,22 @@ pub(crate) fn aria256_round_keys(mk: &[u8; 32]) -> [[u8; 16]; 17] {
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct AriaKey128 {
     rk: [[u8; 16]; 13],
+    /// Decryption schedule, derived once in `new()` and wiped with the key.
+    dk: [[u8; 16]; 13],
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct AriaKey192 {
     rk: [[u8; 16]; 15],
+    /// Decryption schedule, derived once in `new()` and wiped with the key.
+    dk: [[u8; 16]; 15],
 }
 
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub struct AriaKey256 {
     rk: [[u8; 16]; 17],
+    /// Decryption schedule, derived once in `new()` and wiped with the key.
+    dk: [[u8; 16]; 17],
 }
 
 /// ARIA encrypt 알고리즘 — round key 슬라이스 길이로 라운드 수 결정.
@@ -397,9 +403,12 @@ fn invert_round_keys<const M: usize>(rks: &[[u8; 16]; M]) -> [[u8; 16]; M] {
 
 impl AriaKey128 {
     pub fn new(mk: &[u8; 16]) -> Self {
-        AriaKey128 {
+        let mut k = AriaKey128 {
             rk: aria128_round_keys(mk),
-        }
+            dk: [[0u8; 16]; 13],
+        };
+        k.dk = invert_round_keys(&k.rk);
+        k
     }
 
     pub fn encrypt_block(&self, pt: &[u8; 16]) -> [u8; 16] {
@@ -407,16 +416,18 @@ impl AriaKey128 {
     }
 
     pub fn decrypt_block(&self, ct: &[u8; 16]) -> [u8; 16] {
-        let dk = invert_round_keys(&self.rk);
-        aria_encrypt_generic(ct, &dk)
+        aria_encrypt_generic(ct, &self.dk)
     }
 }
 
 impl AriaKey192 {
     pub fn new(mk: &[u8; 24]) -> Self {
-        AriaKey192 {
+        let mut k = AriaKey192 {
             rk: aria192_round_keys(mk),
-        }
+            dk: [[0u8; 16]; 15],
+        };
+        k.dk = invert_round_keys(&k.rk);
+        k
     }
 
     pub fn encrypt_block(&self, pt: &[u8; 16]) -> [u8; 16] {
@@ -424,16 +435,18 @@ impl AriaKey192 {
     }
 
     pub fn decrypt_block(&self, ct: &[u8; 16]) -> [u8; 16] {
-        let dk = invert_round_keys(&self.rk);
-        aria_encrypt_generic(ct, &dk)
+        aria_encrypt_generic(ct, &self.dk)
     }
 }
 
 impl AriaKey256 {
     pub fn new(mk: &[u8; 32]) -> Self {
-        AriaKey256 {
+        let mut k = AriaKey256 {
             rk: aria256_round_keys(mk),
-        }
+            dk: [[0u8; 16]; 17],
+        };
+        k.dk = invert_round_keys(&k.rk);
+        k
     }
 
     pub fn encrypt_block(&self, pt: &[u8; 16]) -> [u8; 16] {
@@ -441,8 +454,7 @@ impl AriaKey256 {
     }
 
     pub fn decrypt_block(&self, ct: &[u8; 16]) -> [u8; 16] {
-        let dk = invert_round_keys(&self.rk);
-        aria_encrypt_generic(ct, &dk)
+        aria_encrypt_generic(ct, &self.dk)
     }
 }
 
@@ -1218,5 +1230,25 @@ mod tests {
             let ref_pt: [u8; 16] = ref_back.into();
             assert_eq!(our.decrypt_block(&our_ct), ref_pt);
         }
+    }
+
+
+    // --- 2026-12 review regressions ---
+
+    #[test]
+    fn decrypt_schedule_is_built_once_and_matches_inversion() {
+        // The decryption schedule lives in the key object (wiped on drop)
+        // instead of being rebuilt on the stack for every block.
+        let k128 = AriaKey128::new(&[0x11; 16]);
+        assert_eq!(k128.dk, invert_round_keys(&k128.rk));
+        let k192 = AriaKey192::new(&[0x22; 24]);
+        assert_eq!(k192.dk, invert_round_keys(&k192.rk));
+        let k256 = AriaKey256::new(&[0x33; 32]);
+        assert_eq!(k256.dk, invert_round_keys(&k256.rk));
+
+        let pt = *b"ARIA block 16 by";
+        assert_eq!(k128.decrypt_block(&k128.encrypt_block(&pt)), pt);
+        assert_eq!(k192.decrypt_block(&k192.encrypt_block(&pt)), pt);
+        assert_eq!(k256.decrypt_block(&k256.encrypt_block(&pt)), pt);
     }
 }
